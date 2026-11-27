@@ -24,6 +24,10 @@ import com.jn.mensageria.JnFunctionMensageriaSender;
  * here. The consumers of the commands keep the synchronous one. Threads: 1 in the queue of each bot ({@code JnBusinessHandleBotUpdate~<bot>}, since
  * 2026-11-05), 1 in each command of the support bot, 4 in each command of the user bot. Every command needs its line in {@code topicos.tsv}: a message to a topic that does not exist fails here.
  * </p><p>
+ * Since 2026-11-27 the bots run commands only in the private chat ({@code chat.type} {@code private}): a message of a
+ * group or a supergroup only moves the offset, as an update without message does (the posts of a channel come as
+ * {@code channel_post}, not as {@code message}).
+ * </p><p>
  * The offset is saved <b>before</b> the bot runs: an update may be delivered again (by Telegram, when the webhook answers
  * late or not 2xx; by the messaging, which since 2026-11-04 carries the update from the webhook to this business and
  * delivers again a message whose processing failed), and an update must not run twice (it may approve a ticket) nor, by
@@ -48,7 +52,9 @@ public class JbBusinessReceiveBotUpdate implements CcpBusiness {
 		/** The user name, in the simplified message. */
 		userName,
 		/** When the message was sent, in the simplified message. */
-		sentAt
+		sentAt,
+		/** The type of the chat of a private conversation with the bot, the only one where the bots run commands. */
+		PRIVATE_CHAT { public String getValue() { return "private"; } },
 	}
 
 	/** The single instance. */
@@ -88,6 +94,13 @@ public class JbBusinessReceiveBotUpdate implements CcpBusiness {
 			return json;
 		}
 
+		// since 2026-11-27 the bots run no command in groups, supergroups or channels: only in the private chat
+		boolean notAPrivateChat = this.isNotAPrivateChat(json);
+
+		if(notAPrivateChat) {
+			return json;
+		}
+
 		CcpJsonRepresentation message = this.getSimplifiedMessage(json, botName, updateId);
 		JbBotType botType = JbBotType.valueOf(botName);
 		Bot bot = botType.getBot();
@@ -95,6 +108,21 @@ public class JbBusinessReceiveBotUpdate implements CcpBusiness {
 		JnFunctionMensageriaSender queueOfTheCommand = new JnFunctionMensageriaSender(JbBusinessRunBotCommand.INSTANCE, botName, commandName);
 		queueOfTheCommand.execute(message);
 		return json;
+	}
+
+	/**
+	 * Whether the message of the update was written out of a private chat with the bot (a group, a supergroup or a
+	 * channel), where the bots run no command since 2026-11-27.
+	 * @param json the update
+	 * @return {@code true} when the chat is not private
+	 */
+	private boolean isNotAPrivateChat(CcpJsonRepresentation json) {
+		CcpJsonRepresentation telegramMessage = json.getInnerJson(JnJsonInstantMessengerFields.message);
+		CcpJsonRepresentation chat = telegramMessage.getInnerJson(Fields.chat);
+		String chatType = chat.getAsString(CcpJsonCommonsFields.type);
+		String privateChat = Fields.PRIVATE_CHAT.getValue();
+		boolean notAPrivateChat = false == privateChat.equals(chatType);
+		return notAPrivateChat;
 	}
 
 	/**
