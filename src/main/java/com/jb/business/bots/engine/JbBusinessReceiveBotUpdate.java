@@ -56,6 +56,8 @@ public class JbBusinessReceiveBotUpdate implements CcpBusiness {
 		userName,
 		/** When the message was sent, in the simplified message. */
 		sentAt,
+		/** Whether the sender of the message is a bot, in the sender of the Telegram update. */
+		is_bot,
 		/** The type of the chat of a private conversation with the bot, the only one where the bots run commands. */
 		PRIVATE_CHAT { public String getValue() { return "private"; } },
 	}
@@ -115,9 +117,11 @@ public class JbBusinessReceiveBotUpdate implements CcpBusiness {
 	}
 
 	/**
-	 * Hands the message of a group, when it has a text, to the business seeded for the groups of the bot
-	 * ({@link JnEntityBotGroupMessageHandler}), in the queue {@link JbBusinessHandleGroupMessage}{@code ~<bot>}; a bot
-	 * without that business ignores the messages of its groups.
+	 * Hands the message of a group, when it has a text and was not sent by a bot, to the business seeded for the groups
+	 * of the bot ({@link JnEntityBotGroupMessageHandler}), in the queue {@link JbBusinessHandleGroupMessage}{@code ~<bot>};
+	 * a bot without that business ignores the messages of its groups. A message of a bot (since 2026-11-27: the user bot
+	 * publishes and forwards job postings in the groups where the support bot is) is ignored, so that no bot answers
+	 * another one.
 	 * @param json the update
 	 * @param botName the bot
 	 * @param updateId the id of the update
@@ -128,6 +132,14 @@ public class JbBusinessReceiveBotUpdate implements CcpBusiness {
 		boolean withoutText = false == telegramMessage.containsAllFields(CcpJsonCommonsFields.text);
 
 		if(withoutText) {
+			return;
+		}
+
+		// since 2026-11-27 no bot answers another one: the user bot publishes and forwards the job postings in the groups
+		CcpJsonRepresentation sender = telegramMessage.getInnerJson(Fields.from);
+		boolean sentByABot = sender.getAsBoolean(Fields.is_bot);
+
+		if(sentByABot) {
 			return;
 		}
 
