@@ -7,6 +7,7 @@ import com.ccp.decorators.CcpJsonRepresentation;
 import com.ccp.especifications.db.utils.entity.decorators.engine.CcpEntityMetaData;
 import com.ccp.json.fields.validation.CcpJsonCommonsFields;
 import com.jb.entities.JbEntityBotUpdateId;
+import com.jn.entities.JnEntityBotGroupMessageHandler;
 import com.jn.json.fields.validation.JnJsonCommonsFields;
 import com.jn.json.fields.validation.JnJsonInstantMessengerFields;
 import com.jn.mensageria.JnFunctionMensageriaSender;
@@ -25,8 +26,10 @@ import com.jn.mensageria.JnFunctionMensageriaSender;
  * 2026-11-05), 1 in each command of the support bot, 4 in each command of the user bot. Every command needs its line in {@code topicos.tsv}: a message to a topic that does not exist fails here.
  * </p><p>
  * Since 2026-11-27 the bots run commands only in the private chat ({@code chat.type} {@code private}): a message of a
- * group or a supergroup only moves the offset, as an update without message does (the posts of a channel come as
- * {@code channel_post}, not as {@code message}).
+ * group or a supergroup never reaches the bot engine (which would answer it with the list of commands); when it has a
+ * text and the bot has a business for its groups ({@code jn_bot_group_message_handler}), it goes to the queue
+ * {@link JbBusinessHandleGroupMessage}{@code ~<bot>}, otherwise it only moves the offset, as an update without message
+ * does (the posts of a channel come as {@code channel_post}, not as {@code message}).
  * </p><p>
  * The offset is saved <b>before</b> the bot runs: an update may be delivered again (by Telegram, when the webhook answers
  * late or not 2xx; by the messaging, which since 2026-11-04 carries the update from the webhook to this business and
@@ -98,6 +101,7 @@ public class JbBusinessReceiveBotUpdate implements CcpBusiness {
 		boolean notAPrivateChat = this.isNotAPrivateChat(json);
 
 		if(notAPrivateChat) {
+			this.handOverTheMessageOfTheGroup(json, botName, updateId);
 			return json;
 		}
 
@@ -108,6 +112,39 @@ public class JbBusinessReceiveBotUpdate implements CcpBusiness {
 		JnFunctionMensageriaSender queueOfTheCommand = new JnFunctionMensageriaSender(JbBusinessRunBotCommand.INSTANCE, botName, commandName);
 		queueOfTheCommand.execute(message);
 		return json;
+	}
+
+	/**
+	 * Hands the message of a group, when it has a text, to the business seeded for the groups of the bot
+	 * ({@link JnEntityBotGroupMessageHandler}), in the queue {@link JbBusinessHandleGroupMessage}{@code ~<bot>}; a bot
+	 * without that business ignores the messages of its groups.
+	 * @param json the update
+	 * @param botName the bot
+	 * @param updateId the id of the update
+	 */
+	private void handOverTheMessageOfTheGroup(CcpJsonRepresentation json, String botName, Long updateId) {
+		CcpJsonRepresentation telegramMessage = json.getInnerJson(JnJsonInstantMessengerFields.message);
+		// a member who joins or leaves, a photo, a sticker: no text, nothing to hand over
+		boolean withoutText = false == telegramMessage.containsAllFields(CcpJsonCommonsFields.text);
+
+		if(withoutText) {
+			return;
+		}
+
+		CcpJsonRepresentation handlerKey = JnEntityBotGroupMessageHandler.getKey(botName);
+		CcpEntityMetaData handlerMetaData = JnEntityBotGroupMessageHandler.ENTITY.getEntityMetaData();
+		CcpJsonRepresentation handler = handlerMetaData.getOneByIdOrHandleItIfThisIdWasNotFound(handlerKey, notFound -> CcpOtherConstants.EMPTY_JSON);
+		boolean withoutHandler = false == handler.containsAllFields(JnEntityBotGroupMessageHandler.Fields.business);
+
+		if(withoutHandler) {
+			return;
+		}
+
+		String business = handler.getAsString(JnEntityBotGroupMessageHandler.Fields.business);
+		CcpJsonRepresentation message = this.getSimplifiedMessage(json, botName, updateId);
+		CcpJsonRepresentation messageWithItsBusiness = message.put(JnEntityBotGroupMessageHandler.Fields.business, business);
+		JnFunctionMensageriaSender queueOfTheGroups = new JnFunctionMensageriaSender(JbBusinessHandleGroupMessage.INSTANCE, botName);
+		queueOfTheGroups.execute(messageWithItsBusiness);
 	}
 
 	/**
