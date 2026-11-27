@@ -58,6 +58,8 @@ public class JbBusinessReceiveBotUpdate implements CcpBusiness {
 		sentAt,
 		/** Whether the sender of the message is a bot, in the sender of the Telegram update. */
 		is_bot,
+		/** The text of a photo, a video or a document, in place of the text of the message. */
+		caption,
 		/** The type of the chat of a private conversation with the bot, the only one where the bots run commands. */
 		PRIVATE_CHAT { public String getValue() { return "private"; } },
 	}
@@ -117,7 +119,8 @@ public class JbBusinessReceiveBotUpdate implements CcpBusiness {
 	}
 
 	/**
-	 * Hands the message of a group, when it has a text and was not sent by a bot, to the business seeded for the groups
+	 * Hands the message of a group, when it has a text (or, since 2026-11-27, the caption of a photo) and was not sent by
+	 * a bot, to the business seeded for the groups
 	 * of the bot ({@link JnEntityBotGroupMessageHandler}), in the queue {@link JbBusinessHandleGroupMessage}{@code ~<bot>};
 	 * a bot without that business ignores the messages of its groups. A message of a bot (since 2026-11-27: the user bot
 	 * publishes and forwards job postings in the groups where the support bot is) is ignored, so that no bot answers
@@ -128,10 +131,14 @@ public class JbBusinessReceiveBotUpdate implements CcpBusiness {
 	 */
 	private void handOverTheMessageOfTheGroup(CcpJsonRepresentation json, String botName, Long updateId) {
 		CcpJsonRepresentation telegramMessage = json.getInnerJson(JnJsonInstantMessengerFields.message);
-		// a member who joins or leaves, a photo, a sticker: no text, nothing to hand over
-		boolean withoutText = false == telegramMessage.containsAllFields(CcpJsonCommonsFields.text);
+		// since 2026-11-27 a photo with a caption is read by its caption (only the caption, not the image)
+		boolean withText = telegramMessage.containsAllFields(CcpJsonCommonsFields.text);
+		boolean withCaption = telegramMessage.containsAllFields(Fields.caption);
 
-		if(withoutText) {
+		// a member who joins or leaves, a photo without caption, a sticker: no text, nothing to hand over
+		boolean nothingToRead = false == withText && false == withCaption;
+
+		if(nothingToRead) {
 			return;
 		}
 
@@ -154,7 +161,10 @@ public class JbBusinessReceiveBotUpdate implements CcpBusiness {
 
 		String business = handler.getAsString(JnEntityBotGroupMessageHandler.Fields.business);
 		CcpJsonRepresentation message = this.getSimplifiedMessage(json, botName, updateId);
-		CcpJsonRepresentation messageWithItsBusiness = message.put(JnEntityBotGroupMessageHandler.Fields.business, business);
+		CcpJsonFieldName fieldOfTheText = withText ? CcpJsonCommonsFields.text : Fields.caption;
+		String text = telegramMessage.getAsString(fieldOfTheText);
+		CcpJsonRepresentation messageWithItsText = message.put(JnJsonInstantMessengerFields.message, text);
+		CcpJsonRepresentation messageWithItsBusiness = messageWithItsText.put(JnEntityBotGroupMessageHandler.Fields.business, business);
 		JnFunctionMensageriaSender queueOfTheGroups = new JnFunctionMensageriaSender(JbBusinessHandleGroupMessage.INSTANCE, botName);
 		queueOfTheGroups.execute(messageWithItsBusiness);
 	}
